@@ -368,9 +368,6 @@ def page_translated(values: list, txt: str, as_dict: bool, start: int, page_leng
 	"""Translated doctypes are matched in Python: filter, sort by relevance and page here.
 	Every page slices the same order."""
 	values = filter_translated(values, txt, as_dict)
-	search_terms = get_search_terms(txt)
-	if len(search_terms) > 1:
-		values = filter_by_search_terms(values, search_terms, as_dict)
 	values = sorted(values, key=lambda x: relevance_sorter(x, txt, as_dict))
 	return values[start : start + page_length]
 
@@ -563,7 +560,21 @@ def relevance_sorter(key, query, as_dict):
 
 
 def filter_translated(values, txt: str, as_dict: bool) -> list:
-	"""Return only those results where txt matches any translated field value."""
+	"""Return only those results where txt matches any translated field value.
+
+	With several words, each word must match somewhere in the translated values, in any order."""
+	search_terms = get_search_terms(txt)
+	if len(search_terms) > 1:
+		terms = [term.casefold() for term in search_terms]
+		results = []
+		for result in values:
+			haystack = " ".join(
+				_(cstr(value)).casefold() for value in (result.values() if as_dict else result) if value is not None
+			)
+			if all(term in haystack for term in terms):
+				results.append(result)
+		return results
+
 	return [
 		result
 		for result in values
