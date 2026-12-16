@@ -20,6 +20,8 @@ from frappe.core.utils import get_parent_doc
 from frappe.model.document import Document
 from frappe.utils import (
 	cstr,
+	get_datetime,
+	now_datetime,
 	parse_addr,
 	split_emails,
 	strip_html,
@@ -392,6 +394,8 @@ class Communication(Document, CommunicationEmailMixin):
 
 		if delivery_status:
 			self.db_set("delivery_status", delivery_status)
+			if delivery_status == "Sent":
+				self.date_by_send_time()
 			self.notify_change("update")
 
 			# for list views and forms
@@ -399,6 +403,12 @@ class Communication(Document, CommunicationEmailMixin):
 
 			if commit:
 				frappe.db.commit()
+
+	def date_by_send_time(self):
+		"""Date a scheduled email by when it went out, not when it was written."""
+		if not self.send_after or get_datetime(self.communication_date) >= get_datetime(self.send_after):
+			return
+		self.db_set("communication_date", now_datetime(), update_modified=False)
 
 	def parse_email_for_timeline_links(self):
 		if not frappe.db.get_value("Email Account", filters={"enable_automatic_linking": 1}):
@@ -497,6 +507,8 @@ def on_doctype_update():
 
 
 def has_permission(doc, ptype, user=None, debug=False):
+	user = user or frappe.session.user
+
 	if ptype == "read":
 		if doc.reference_doctype == "Communication" and doc.reference_name == doc.name:
 			return True
@@ -506,7 +518,22 @@ def has_permission(doc, ptype, user=None, debug=False):
 				doc.reference_doctype, ptype="read", doc=doc.reference_name, user=user, debug=debug
 			)
 
-	return True
+	if ptype == "create":
+		return True
+
+	return has_email_account_access(doc, user)
+
+
+def has_email_account_access(doc, user):
+	"""Emails are limited to the user's linked email accounts, as in list queries."""
+	if doc.communication_medium != "Email" or doc.owner == user:
+		return True
+
+	roles = frappe.get_roles(user)
+	if "Super Email User" in roles or "System Manager" in roles:
+		return True
+
+	return doc.email_account in get_user_email_accounts(user)
 
 
 def get_permission_query_conditions_for_communication(user):
@@ -518,20 +545,19 @@ def get_permission_query_conditions_for_communication(user):
 	if "Super Email User" in roles or "System Manager" in roles:
 		return None
 	else:
-		accounts = frappe.get_all(
-			"User Email",
-			filters={"parent": user},
-			fields=["email_account"],
-			distinct=True,
-		)
+		accounts = get_user_email_accounts(user)
 
 		if not accounts:
 			return """`tabCommunication`.communication_medium!='Email'"""
 
-		email_accounts = ['"{}"'.format(account.get("email_account")) for account in accounts]
+		email_accounts = ['"{}"'.format(account) for account in accounts]
 		return """`tabCommunication`.email_account in ({email_accounts})""".format(
 			email_accounts=",".join(email_accounts)
 		)
+
+
+def get_user_email_accounts(user) -> list[str]:
+	return frappe.get_all("User Email", filters={"parent": user}, pluck="email_account", distinct=True)
 
 
 def get_contacts(email_strings: list[str], auto_create_contact=False) -> list[str]:
